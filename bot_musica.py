@@ -13,15 +13,12 @@ import yt_dlp
 
 load_dotenv()
 
-# ─────────────────────────────────────────────
-# Logging
-# ─────────────────────────────────────────────
 LOG_DIR = os.getenv('LOG_DIR', '.')
 os.makedirs(LOG_DIR, exist_ok=True)
 
-_log_path         = os.path.join(LOG_DIR, 'musica.log')
-_ffmpeg_log_path  = os.path.join(LOG_DIR, 'ffmpeg_musica.log')
-_ffmpeg_log_old   = _ffmpeg_log_path + '.old'
+_log_path = os.path.join(LOG_DIR, 'musica.log')
+_ffmpeg_log_path = os.path.join(LOG_DIR, 'ffmpeg_musica.log')
+_ffmpeg_log_old = _ffmpeg_log_path + '.old'
 
 log_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
@@ -39,20 +36,15 @@ discord_logger = logging.getLogger('discord')
 discord_logger.setLevel(logging.INFO)
 discord_logger.addHandler(file_handler)
 
-# Rotación básica del log de FFmpeg al inicio
 if os.path.exists(_ffmpeg_log_path) and os.path.getsize(_ffmpeg_log_path) > 5 * 1024 * 1024:
     if os.path.exists(_ffmpeg_log_old):
         os.remove(_ffmpeg_log_old)
     os.rename(_ffmpeg_log_path, _ffmpeg_log_old)
 ffmpeg_log_file = open(_ffmpeg_log_path, 'a', encoding='utf-8')
 
-# ─────────────────────────────────────────────
-# Configuración y Modelos
-# ─────────────────────────────────────────────
 TOKEN = os.getenv('MUSICA_TOKEN', '')
 BOT_NAME = "DJ_Miguelet"
-
-INACTIVITY_TIMEOUT = 300  # 5 minutos en segundos
+INACTIVITY_TIMEOUT = 300
 
 ALLOWED_HOSTS = {
     "youtube.com", "www.youtube.com", "m.youtube.com",
@@ -71,24 +63,17 @@ class Song:
     requester: str
 
 
-# ─────────────────────────────────────────────
-# Bot y Estado Global
-# ─────────────────────────────────────────────
 intents = discord.Intents.default()
 intents.message_content = True
 intents.voice_states = True
 bot = commands.Bot(command_prefix='!', intents=intents)
 
-# Estructuras de colas y estado por servidor (guild_id)
 guild_queues: dict[int, list[Song]] = {}
 current_song: dict[int, Song] = {}
 guild_locks: dict[int, asyncio.Lock] = {}
 inactivity_timers: dict[int, asyncio.Task] = {}
 
 
-# ─────────────────────────────────────────────
-# Helpers
-# ─────────────────────────────────────────────
 def get_guild_lock(guild_id: int) -> asyncio.Lock:
     if guild_id not in guild_locks:
         guild_locks[guild_id] = asyncio.Lock()
@@ -117,10 +102,6 @@ def is_allowed_url(value: str) -> bool:
 
 
 async def get_or_connect_voice(interaction: discord.Interaction) -> discord.VoiceClient | None:
-    """
-    Obtiene el cliente de voz actual o se conecta al canal del usuario.
-    Si hay una sesión previa inválida/desconectada, la purga antes de reconectar.
-    """
     if not interaction.user.voice or not interaction.user.voice.channel:
         return None
 
@@ -178,9 +159,6 @@ async def disconnect_after_inactivity(voice_client: discord.VoiceClient, guild_i
 
 
 async def play_next(guild_id: int, channel: discord.abc.Messageable | None = None, is_initial: bool = False):
-    """
-    Reproduce la siguiente canción en la cola del servidor con protección contra condiciones de carrera.
-    """
     lock = get_guild_lock(guild_id)
     async with lock:
         guild = bot.get_guild(guild_id)
@@ -197,14 +175,12 @@ async def play_next(guild_id: int, channel: discord.abc.Messageable | None = Non
         queue = guild_queues.get(guild_id, [])
         if not queue:
             current_song.pop(guild_id, None)
-            # Programar temporizador de inactividad si no hay canciones pendientes
             if guild_id not in inactivity_timers or inactivity_timers[guild_id].done():
                 inactivity_timers[guild_id] = bot.loop.create_task(
                     disconnect_after_inactivity(vc, guild_id)
                 )
             return
 
-        # Cancelar temporizador de inactividad activo
         if guild_id in inactivity_timers:
             inactivity_timers[guild_id].cancel()
             del inactivity_timers[guild_id]
@@ -215,7 +191,6 @@ async def play_next(guild_id: int, channel: discord.abc.Messageable | None = Non
         def after_play(error):
             if error:
                 logging.error(f'Error reproduciendo stream ({song.title}): {error}')
-            # Llamar al siguiente tema de forma segura desde el hilo de audio
             coro = play_next(guild_id, channel=channel, is_initial=False)
             asyncio.run_coroutine_threadsafe(coro, bot.loop)
 
@@ -243,7 +218,6 @@ async def play_next(guild_id: int, channel: discord.abc.Messageable | None = Non
             )
             vc.play(source, after=after_play)
 
-            # Si no es la primera canción (que ya responde al comando slash), enviar anuncio al canal
             if not is_initial and channel:
                 try:
                     await channel.send(
@@ -259,13 +233,9 @@ async def play_next(guild_id: int, channel: discord.abc.Messageable | None = Non
                     await channel.send(f"❌ Error al reproducir **{song.title}**. Saltando a la siguiente...")
                 except Exception:
                     pass
-            # Intentar con la siguiente canción si falla el inicio
             bot.loop.create_task(play_next(guild_id, channel=channel, is_initial=False))
 
 
-# ─────────────────────────────────────────────
-# Eventos del bot
-# ─────────────────────────────────────────────
 @bot.event
 async def on_ready():
     logging.info(f'{BOT_NAME} conectado como {bot.user}')
@@ -276,16 +246,12 @@ async def on_ready():
         logging.error(f"Error sincronizando comandos: {e}")
 
 
-# ─────────────────────────────────────────────
-# Comandos Slash
-# ─────────────────────────────────────────────
 @bot.tree.command(name="play", description="Reproduce o añade a la cola un vídeo de YouTube o SoundCloud")
 @app_commands.describe(url="URL de YouTube o SoundCloud a reproducir")
 @app_commands.guild_only()
 async def play_yt(interaction: discord.Interaction, url: str):
     logging.info(f"Comando /play invocado por {interaction.user} en {interaction.guild_id} - URL: {url}")
 
-    # ── Validaciones previas ──
     if not is_allowed_url(url):
         await interaction.response.send_message(
             "❌ Proporciona una URL válida de YouTube o SoundCloud.",
@@ -389,7 +355,7 @@ async def skip_music(interaction: discord.Interaction):
     current = current_song.get(interaction.guild_id)
     current_title = current.title if current else "canción actual"
 
-    vc.stop()  # Desencadena el callback after_play() que llama a play_next()
+    vc.stop()
     await interaction.response.send_message(f"⏭️ Se ha saltado: **{current_title}**")
 
 
@@ -456,7 +422,6 @@ class QueueView(discord.ui.View):
         queue = guild_queues.get(self.guild_id, [])
         current = current_song.get(self.guild_id)
 
-        # ── Fila 0: Controles Principales (Saltar y Vaciar) ──
         if current:
             skip_btn = discord.ui.Button(
                 style=discord.ButtonStyle.primary,
@@ -477,7 +442,6 @@ class QueueView(discord.ui.View):
             clear_btn.callback = self.clear_callback
             self.add_item(clear_btn)
 
-        # ── Fila 1: Botones para Eliminar Canciones (🗑️ #1, 🗑️ #2...) ──
         for idx in range(min(len(queue), 5)):
             btn = discord.ui.Button(
                 style=discord.ButtonStyle.danger,
@@ -488,7 +452,6 @@ class QueueView(discord.ui.View):
             btn.callback = self.make_remove_callback(idx)
             self.add_item(btn)
 
-        # ── Fila 2: Botones para Poner como Siguiente (⬆️ #2 a 1º, ⬆️ #3 a 1º...) ──
         for idx in range(1, min(len(queue), 5)):
             move_btn = discord.ui.Button(
                 style=discord.ButtonStyle.success,
@@ -602,8 +565,6 @@ async def queue_list(interaction: discord.Interaction):
     view.message = await interaction.original_response()
 
 
-
-
 @bot.tree.command(name="pause", description="Pausa la reproducción actual")
 @app_commands.guild_only()
 async def pause_music(interaction: discord.Interaction):
@@ -669,7 +630,6 @@ async def clear_queue(interaction: discord.Interaction):
         await interaction.response.send_message("📭 La cola ya está vacía.", ephemeral=True)
 
 
-
 @bot.tree.command(name="stop", description="Detiene la reproducción, vacía la cola y desconecta el bot")
 @app_commands.guild_only()
 async def stop_music(interaction: discord.Interaction):
@@ -681,12 +641,10 @@ async def stop_music(interaction: discord.Interaction):
 
     guild_id = interaction.guild_id
 
-    # Cancelar temporizador de inactividad si existe
     if guild_id in inactivity_timers:
         inactivity_timers[guild_id].cancel()
         del inactivity_timers[guild_id]
 
-    # Limpiar cola y canción actual
     if guild_id in guild_queues:
         guild_queues[guild_id].clear()
     current_song.pop(guild_id, None)
@@ -695,7 +653,7 @@ async def stop_music(interaction: discord.Interaction):
 
     if vc and (vc.is_playing() or vc.is_paused()):
         vc.stop()
-        # Pequeña pausa para que FFmpeg termine limpiamente
+        # pausa corta para que ffmpeg cierre el proceso antes del disconnect
         await asyncio.sleep(0.5)
         await vc.disconnect(force=True)
         logging.info("⏹️ Reproducción detenida, cola vaciada y bot desconectado.")
@@ -720,12 +678,10 @@ async def exit_voice(interaction: discord.Interaction):
 
     guild_id = interaction.guild_id
 
-    # Cancelar temporizador de inactividad si existe
     if guild_id in inactivity_timers:
         inactivity_timers[guild_id].cancel()
         del inactivity_timers[guild_id]
 
-    # Limpiar cola y canción actual
     if guild_id in guild_queues:
         guild_queues[guild_id].clear()
     current_song.pop(guild_id, None)
