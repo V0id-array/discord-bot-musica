@@ -1,0 +1,19 @@
+services:
+  musica:
+    build: .
+    image: discord-bot-musica:latest
+    container_name: bot_musica
+    network_mode: host
+    restart: unless-stopped
+    command: python /app/bot_musica.py
+    environment:
+      - MUSICA_TOKEN=${MUSICA_TOKEN}
+      - LOG_DIR=/logs
+    volumes:
+      - ./:/app:ro
+      - ./logs:/logs
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "3"

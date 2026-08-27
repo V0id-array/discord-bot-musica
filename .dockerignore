@@ -1,0 +1,7 @@
+Dockerfile
+docker-compose.yml
+.env
+.env.*
+logs/
+venv/
+__pycache__/
