@@ -527,13 +527,23 @@ async def play_next(guild_id: int, is_initial: bool = False):
 async def on_ready():
     logging.info(f'{BOT_NAME} connected as {bot.user}')
     try:
-        synced = await bot.tree.sync()
-        logging.info(f"Synced {len(synced)} command(s)")
+        # Sync directly to all active guilds for immediate client visibility
+        for guild in bot.guilds:
+            try:
+                bot.tree.copy_global_to(guild=guild)
+                synced_guild = await bot.tree.sync(guild=guild)
+                logging.info(f"Instantly synced {len(synced_guild)} command(s) to guild '{guild.name}' ({guild.id})")
+            except Exception as ge:
+                logging.error(f"Error syncing to guild {guild.id}: {ge}")
+
+        # Also sync globally
+        synced_global = await bot.tree.sync()
+        logging.info(f"Globally synced {len(synced_global)} command(s)")
     except Exception as e:
         logging.error(f"Error syncing commands: {e}")
 
 
-# ── Core Slash Commands (/p, /q, /r, /s) ──────────────────────────
+# ── Core Slash Commands (/p, /q, /r, /s, /sync, etc.) ─────────────
 
 @bot.tree.command(name="p", description="Plays or enqueues a video from YouTube or SoundCloud")
 @app_commands.describe(url="YouTube or SoundCloud URL to play")
@@ -801,6 +811,18 @@ async def dashboard_command(interaction: discord.Interaction):
     view = MusicDashboardView(guild_id)
     msg = await interaction.followup.send(embed=embed, view=view)
     dashboard_messages[guild_id] = msg
+
+
+@bot.tree.command(name="sync", description="Forces slash commands to refresh instantly on this server")
+@app_commands.guild_only()
+async def sync_command(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    try:
+        bot.tree.copy_global_to(guild=interaction.guild)
+        synced = await bot.tree.sync(guild=interaction.guild)
+        await interaction.followup.send(f"✅ Instantly synced {len(synced)} commands to this server.", ephemeral=True)
+    except Exception as e:
+        await interaction.followup.send(f"❌ Failed to sync: {e}", ephemeral=True)
 
 
 @bot.tree.command(name="remove", description="Removes a specific song from queue by position")
