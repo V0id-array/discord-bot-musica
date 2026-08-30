@@ -1,6 +1,6 @@
 # DJ_Miguelet
 
-Bot de musica para Discord. Streaming de YouTube y SoundCloud, cola de reproduccion, botones interactivos en el panel de cola.
+Bot de musica para Discord. Streaming de YouTube y SoundCloud, cola de reproduccion, dashboard interactivo auto-actualizable y botones de gestion.
 
 ## Requisitos
 
@@ -33,6 +33,7 @@ python bot_musica.py
 | Comando | Que hace |
 |---------|----------|
 | `/play <url>` | Reproduce o encola desde YouTube / SoundCloud |
+| `/dashboard` | Muestra o fija el panel interactivo en el canal actual |
 | `/skip` | Siguiente cancion |
 | `/queue` | Muestra la cola con botones para gestionar |
 | `/pause` / `/resume` | Pausa y reanuda |
