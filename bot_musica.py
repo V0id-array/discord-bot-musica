@@ -340,7 +340,7 @@ class MusicDashboardView(discord.ui.View):
             await interaction.response.send_message("📭 La cola ya está vacía.", ephemeral=True)
 
 
-async def update_dashboard(guild_id: int, channel: discord.abc.Messageable | None = None):
+async def update_dashboard(guild_id: int, channel: discord.abc.Messageable | None = None, repost: bool = False):
     if channel:
         dashboard_channels[guild_id] = channel
 
@@ -349,6 +349,14 @@ async def update_dashboard(guild_id: int, channel: discord.abc.Messageable | Non
     view = MusicDashboardView(guild_id)
 
     msg = dashboard_messages.get(guild_id)
+
+    if repost and msg:
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+        dashboard_messages.pop(guild_id, None)
+        msg = None
 
     if msg:
         try:
@@ -363,7 +371,7 @@ async def update_dashboard(guild_id: int, channel: discord.abc.Messageable | Non
             new_msg = await target_channel.send(embed=embed, view=view)
             dashboard_messages[guild_id] = new_msg
         except Exception as e:
-            logging.error(f"Error enviando nuevo dashboard en guild {guild_id}: {e}")
+            logging.error(f"Error enviando dashboard en guild {guild_id}: {e}")
 
 
 async def get_or_connect_voice(interaction: discord.Interaction) -> discord.VoiceClient | None:
@@ -484,7 +492,7 @@ async def play_next(guild_id: int, channel: discord.abc.Messageable | None = Non
                 )
             )
             vc.play(source, after=after_play)
-            await update_dashboard(guild_id, channel=channel)
+            await update_dashboard(guild_id, channel=channel, repost=is_initial)
 
         except Exception as e:
             logging.error(f"Error al iniciar reproducción de {song.title}: {e}", exc_info=True)
@@ -595,7 +603,7 @@ async def play_yt(interaction: discord.Interaction, url: str):
         await interaction.followup.send(
             f"➕ **Añadido a la cola (Posición #{pos}):** **[{song.title}](<{song.webpage_url}>)** `[{format_duration(song.duration)}]`"
         )
-        await update_dashboard(guild_id, channel=interaction.channel)
+        await update_dashboard(guild_id, channel=interaction.channel, repost=True)
     else:
         await interaction.followup.send(
             f"🎵 **Reproduciendo ahora:** **[{song.title}](<{song.webpage_url}>)** `[{format_duration(song.duration)}]`"
@@ -607,21 +615,7 @@ async def play_yt(interaction: discord.Interaction, url: str):
 @app_commands.guild_only()
 async def dashboard_command(interaction: discord.Interaction):
     guild_id = interaction.guild_id
-    dashboard_channels[guild_id] = interaction.channel
-
-    # eliminar mensaje anterior para reenviarlo en este canal si ya existia
-    old_msg = dashboard_messages.pop(guild_id, None)
-    if old_msg:
-        try:
-            await old_msg.delete()
-        except Exception:
-            pass
-
-    embed = create_dashboard_embed(guild_id)
-    view = MusicDashboardView(guild_id)
-    new_msg = await interaction.channel.send(embed=embed, view=view)
-    dashboard_messages[guild_id] = new_msg
-
+    await update_dashboard(guild_id, channel=interaction.channel, repost=True)
     await interaction.response.send_message("✅ Panel de control fijado en este canal.", ephemeral=True)
 
 
@@ -944,7 +938,6 @@ async def stop_music(interaction: discord.Interaction):
 
     if vc and (vc.is_playing() or vc.is_paused()):
         vc.stop()
-        # pausa corta para que ffmpeg cierre el proceso antes del disconnect
         await asyncio.sleep(0.5)
         await vc.disconnect(force=True)
         logging.info("⏹️ Reproducción detenida, cola vaciada y bot desconectado.")
