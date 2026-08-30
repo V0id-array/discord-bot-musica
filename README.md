@@ -1,25 +1,25 @@
 # DJ_Miguelet
 
-Bot de musica para Discord. Streaming de YouTube y SoundCloud, cola de reproduccion, dashboard interactivo auto-actualizable y botones de gestion.
+Discord music bot. YouTube and SoundCloud streaming, queue management, and self-updating interactive dashboard.
 
-## Requisitos
+## Requirements
 
 - Python 3.12+
 - FFmpeg
-- Token de bot de Discord (intent Message Content activado)
+- Discord bot token (with Message Content intent enabled)
 
-## Despliegue
+## Deployment
 
 ```bash
 cp .env.example .env
-# editar .env con tu token
+# edit .env with your token
 docker compose up -d --build
 ```
 
 Logs: `docker compose logs -f`
-Parar: `docker compose down`
+Stop: `docker compose down`
 
-### Sin Docker
+### Without Docker
 
 ```bash
 sudo apt-get install -y ffmpeg
@@ -28,22 +28,22 @@ pip install -r requirements.txt
 python bot_musica.py
 ```
 
-## Comandos
+## Commands
 
-| Comando | Que hace |
-|---------|----------|
-| `/play <url>` | Reproduce o encola desde YouTube / SoundCloud |
-| `/dashboard` | Muestra o fija el panel interactivo en el canal actual |
-| `/skip` | Siguiente cancion |
-| `/queue` | Muestra la cola con botones para gestionar |
-| `/pause` / `/resume` | Pausa y reanuda |
-| `/remove <pos>` | Quita una cancion de la cola |
-| `/clear` | Vacia la cola |
-| `/stop` | Para todo, vacia cola, desconecta |
-| `/exit` | Desconecta del canal de voz |
+| Command | Description |
+|---------|-------------|
+| `/play <url>` | Plays or enqueues from YouTube / SoundCloud with interactive dashboard |
+| `/dashboard` | Displays or docks the interactive playback dashboard in current channel |
+| `/skip` | Plays the next song in the queue |
+| `/queue` | Displays the queue with interactive management buttons |
+| `/pause` / `/resume` | Pauses and resumes playback |
+| `/remove <pos>` | Removes a specific song from queue |
+| `/clear` | Clears the queue |
+| `/stop` | Stops playback, clears queue, and disconnects |
+| `/exit` | Disconnects from voice channel |
 
-## Permisos en Discord
+## Discord Permissions
 
 Scopes: `bot`, `applications.commands`
-Permisos del bot: Connect, Speak, Send Messages, Embed Links, Use Voice Activity
-Intents: Message Content (activar en Privileged Gateway Intents)
+Bot permissions: Connect, Speak, Send Messages, Embed Links, Use Voice Activity
+Intents: Message Content (enable under Privileged Gateway Intents)
