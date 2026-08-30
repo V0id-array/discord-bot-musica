@@ -32,14 +32,15 @@ python bot_musica.py
 
 | Command | Description |
 |---------|-------------|
-| `/play <url>` | Plays or enqueues from YouTube / SoundCloud with interactive dashboard |
-| `/dashboard` | Displays or docks the interactive playback dashboard in current channel |
-| `/skip` | Plays the next song in the queue |
-| `/queue` | Displays the queue with interactive management buttons |
-| `/pause` / `/resume` | Pauses and resumes playback |
-| `/remove <pos>` | Removes a specific song from queue |
-| `/clear` | Clears the queue |
+| `/p <url>` (or `/play`) | Plays or enqueues from YouTube / SoundCloud with interactive dashboard |
+| `/q` (or `/queue`) | Displays the queue with interactive management buttons |
+| `/r` (or `/resume`) | Resumes paused playback |
+| `/s` (or `/skip`) | Skips the current song and plays the next in queue |
+| `/pause` | Pauses current playback |
 | `/stop` | Stops playback, clears queue, and disconnects |
+| `/dashboard` | Displays or docks the interactive playback dashboard in current channel |
+| `/remove <pos>` | Removes a specific song from queue |
+| `/clear` | Clears all songs from queue |
 | `/exit` | Disconnects from voice channel |
 
 ## Discord Permissions

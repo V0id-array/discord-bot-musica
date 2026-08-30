@@ -122,7 +122,7 @@ def create_dashboard_embed(guild_id: int) -> discord.Embed:
     if not current and not queue:
         embed = discord.Embed(
             title=f"📜 Playback Queue - {guild_name}",
-            description="📭 The playback queue is empty. Use `/play` to add music.",
+            description="📭 The playback queue is empty. Use `/p` to add music.",
             color=color
         )
         return embed
@@ -533,11 +533,24 @@ async def on_ready():
         logging.error(f"Error syncing commands: {e}")
 
 
+# ── Core Slash Commands (/p, /q, /r, /s) ──────────────────────────
+
+@bot.tree.command(name="p", description="Plays or enqueues a video from YouTube or SoundCloud")
+@app_commands.describe(url="YouTube or SoundCloud URL to play")
+@app_commands.guild_only()
+async def play_p(interaction: discord.Interaction, url: str):
+    await handle_play(interaction, url)
+
+
 @bot.tree.command(name="play", description="Plays or enqueues a video from YouTube or SoundCloud")
 @app_commands.describe(url="YouTube or SoundCloud URL to play")
 @app_commands.guild_only()
-async def play_yt(interaction: discord.Interaction, url: str):
-    logging.info(f"Command /play invoked by {interaction.user} in {interaction.guild_id} - URL: {url}")
+async def play_cmd(interaction: discord.Interaction, url: str):
+    await handle_play(interaction, url)
+
+
+async def handle_play(interaction: discord.Interaction, url: str):
+    logging.info(f"Play command invoked by {interaction.user} in {interaction.guild_id} - URL: {url}")
 
     if not is_allowed_url(url):
         await interaction.response.send_message(
@@ -632,9 +645,19 @@ async def play_yt(interaction: discord.Interaction, url: str):
     dashboard_messages[guild_id] = msg
 
 
+@bot.tree.command(name="q", description="Displays the playback dashboard and queue")
+@app_commands.guild_only()
+async def queue_q(interaction: discord.Interaction):
+    await handle_queue(interaction)
+
+
 @bot.tree.command(name="queue", description="Displays the playback dashboard and queue")
 @app_commands.guild_only()
-async def queue_list(interaction: discord.Interaction):
+async def queue_cmd(interaction: discord.Interaction):
+    await handle_queue(interaction)
+
+
+async def handle_queue(interaction: discord.Interaction):
     guild_id = interaction.guild_id
     current = current_song.get(guild_id)
     queue = guild_queues.get(guild_id, [])
@@ -658,29 +681,44 @@ async def queue_list(interaction: discord.Interaction):
     dashboard_messages[guild_id] = msg
 
 
-@bot.tree.command(name="dashboard", description="Displays the interactive control dashboard in this channel")
+@bot.tree.command(name="r", description="Resumes paused playback")
 @app_commands.guild_only()
-async def dashboard_command(interaction: discord.Interaction):
-    guild_id = interaction.guild_id
-    await interaction.response.defer()
+async def resume_r(interaction: discord.Interaction):
+    await handle_resume(interaction)
 
-    old_msg = dashboard_messages.pop(guild_id, None)
-    if old_msg:
-        try:
-            await old_msg.delete()
-        except Exception:
-            pass
 
-    embed = create_dashboard_embed(guild_id)
-    view = MusicDashboardView(guild_id)
-    msg = await interaction.followup.send(embed=embed, view=view)
-    dashboard_messages[guild_id] = msg
+@bot.tree.command(name="resume", description="Resumes paused playback")
+@app_commands.guild_only()
+async def resume_cmd(interaction: discord.Interaction):
+    await handle_resume(interaction)
+
+
+async def handle_resume(interaction: discord.Interaction):
+    vc = interaction.guild.voice_client
+    if vc and vc.is_paused():
+        vc.resume()
+        await interaction.response.send_message("▶️ Playback resumed.")
+        await update_dashboard(interaction.guild_id)
+    elif vc and vc.is_playing():
+        await interaction.response.send_message("⚠️ Music is already playing.", ephemeral=True)
+    else:
+        await interaction.response.send_message("❌ No playback is currently paused.", ephemeral=True)
+
+
+@bot.tree.command(name="s", description="Skips the current song and plays the next in queue")
+@app_commands.guild_only()
+async def skip_s(interaction: discord.Interaction):
+    await handle_skip(interaction)
 
 
 @bot.tree.command(name="skip", description="Skips the current song and plays the next in queue")
 @app_commands.guild_only()
-async def skip_music(interaction: discord.Interaction):
-    logging.info(f"Command /skip invoked by {interaction.user} in {interaction.guild_id}")
+async def skip_cmd(interaction: discord.Interaction):
+    await handle_skip(interaction)
+
+
+async def handle_skip(interaction: discord.Interaction):
+    logging.info(f"Skip command invoked by {interaction.user} in {interaction.guild_id}")
     vc = interaction.guild.voice_client
 
     if not vc or not (vc.is_playing() or vc.is_paused()):
@@ -708,18 +746,61 @@ async def pause_music(interaction: discord.Interaction):
         await interaction.response.send_message("❌ No song is currently playing.", ephemeral=True)
 
 
-@bot.tree.command(name="resume", description="Resumes paused playback")
+@bot.tree.command(name="stop", description="Stops playback, clears queue and disconnects the bot")
 @app_commands.guild_only()
-async def resume_music(interaction: discord.Interaction):
+async def stop_music(interaction: discord.Interaction):
+    logging.info(f"Command /stop invoked by {interaction.user}")
+    try:
+        await interaction.response.defer()
+    except (discord.errors.NotFound, discord.errors.InteractionResponded):
+        return
+
+    guild_id = interaction.guild_id
+
+    if guild_id in inactivity_timers:
+        inactivity_timers[guild_id].cancel()
+        del inactivity_timers[guild_id]
+
+    if guild_id in guild_queues:
+        guild_queues[guild_id].clear()
+    current_song.pop(guild_id, None)
+
     vc = interaction.guild.voice_client
-    if vc and vc.is_paused():
-        vc.resume()
-        await interaction.response.send_message("▶️ Playback resumed.")
-        await update_dashboard(interaction.guild_id)
-    elif vc and vc.is_playing():
-        await interaction.response.send_message("⚠️ Music is already playing.", ephemeral=True)
+
+    if vc and (vc.is_playing() or vc.is_paused()):
+        vc.stop()
+        await asyncio.sleep(0.5)
+        await vc.disconnect(force=True)
+        logging.info("⏹️ Playback stopped, queue cleared, and bot disconnected.")
+        await interaction.followup.send("⏹️ Playback stopped, queue cleared, and bot disconnected.")
+    elif vc and vc.is_connected():
+        await vc.disconnect(force=True)
+        logging.info("⏹️ Bot disconnected and queue cleared.")
+        await interaction.followup.send("Bot disconnected and queue cleared.", ephemeral=True)
     else:
-        await interaction.response.send_message("❌ No playback is currently paused.", ephemeral=True)
+        logging.info("Command /stop: bot was not connected.")
+        await interaction.followup.send("Nothing is playing and the queue is empty.", ephemeral=True)
+
+    await update_dashboard(guild_id)
+
+
+@bot.tree.command(name="dashboard", description="Displays the interactive control dashboard in this channel")
+@app_commands.guild_only()
+async def dashboard_command(interaction: discord.Interaction):
+    guild_id = interaction.guild_id
+    await interaction.response.defer()
+
+    old_msg = dashboard_messages.pop(guild_id, None)
+    if old_msg:
+        try:
+            await old_msg.delete()
+        except Exception:
+            pass
+
+    embed = create_dashboard_embed(guild_id)
+    view = MusicDashboardView(guild_id)
+    msg = await interaction.followup.send(embed=embed, view=view)
+    dashboard_messages[guild_id] = msg
 
 
 @bot.tree.command(name="remove", description="Removes a specific song from queue by position")
@@ -761,44 +842,6 @@ async def clear_queue(interaction: discord.Interaction):
         await update_dashboard(guild_id)
     else:
         await interaction.response.send_message("📭 The queue is already empty.", ephemeral=True)
-
-
-@bot.tree.command(name="stop", description="Stops playback, clears queue and disconnects the bot")
-@app_commands.guild_only()
-async def stop_music(interaction: discord.Interaction):
-    logging.info(f"Command /stop invoked by {interaction.user}")
-    try:
-        await interaction.response.defer()
-    except (discord.errors.NotFound, discord.errors.InteractionResponded):
-        return
-
-    guild_id = interaction.guild_id
-
-    if guild_id in inactivity_timers:
-        inactivity_timers[guild_id].cancel()
-        del inactivity_timers[guild_id]
-
-    if guild_id in guild_queues:
-        guild_queues[guild_id].clear()
-    current_song.pop(guild_id, None)
-
-    vc = interaction.guild.voice_client
-
-    if vc and (vc.is_playing() or vc.is_paused()):
-        vc.stop()
-        await asyncio.sleep(0.5)
-        await vc.disconnect(force=True)
-        logging.info("⏹️ Playback stopped, queue cleared, and bot disconnected.")
-        await interaction.followup.send("⏹️ Playback stopped, queue cleared, and bot disconnected.")
-    elif vc and vc.is_connected():
-        await vc.disconnect(force=True)
-        logging.info("⏹️ Bot disconnected and queue cleared.")
-        await interaction.followup.send("Bot disconnected and queue cleared.", ephemeral=True)
-    else:
-        logging.info("Command /stop: bot was not connected.")
-        await interaction.followup.send("Nothing is playing and the queue is empty.", ephemeral=True)
-
-    await update_dashboard(guild_id)
 
 
 @bot.tree.command(name="exit", description="Disconnects the bot from voice channel and clears the queue")
