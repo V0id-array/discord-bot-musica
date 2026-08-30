@@ -73,7 +73,6 @@ current_song: dict[int, Song] = {}
 guild_locks: dict[int, asyncio.Lock] = {}
 inactivity_timers: dict[int, asyncio.Task] = {}
 dashboard_messages: dict[int, discord.Message] = {}
-dashboard_channels: dict[int, discord.abc.Messageable] = {}
 
 
 def get_guild_lock(guild_id: int) -> asyncio.Lock:
@@ -105,67 +104,69 @@ def is_allowed_url(value: str) -> bool:
 
 def create_dashboard_embed(guild_id: int) -> discord.Embed:
     guild = bot.get_guild(guild_id)
+    guild_name = guild.name if guild else "Servidor"
     current = current_song.get(guild_id)
     queue = guild_queues.get(guild_id, [])
     vc = guild.voice_client if guild else None
 
     if vc and vc.is_paused():
-        status_text = "⏸️ Pausado"
+        status_text = "⏸️ En pausa"
         color = discord.Color.gold()
-    elif vc and vc.is_playing() and current:
+    elif vc and (vc.is_playing() or current):
         status_text = "▶️ Reproduciendo"
         color = discord.Color.green()
-    elif current:
-        status_text = "🔄 Procesando"
-        color = discord.Color.blue()
     else:
         status_text = "⏹️ Detenido"
         color = discord.Color.dark_grey()
 
+    if not current and not queue:
+        embed = discord.Embed(
+            title=f"📜 Cola de reproducción - {guild_name}",
+            description="📭 La cola de reproducción está vacía. Usa `/play` para añadir música.",
+            color=color
+        )
+        return embed
+
     embed = discord.Embed(
-        title="🎵 Panel de Control",
+        title=f"📜 Cola de reproducción - {guild_name}",
         color=color
     )
-
-    embed.add_field(name="Estado", value=f"**{status_text}**", inline=True)
 
     if current:
         safe_title = current.title[:60] + "..." if len(current.title) > 60 else current.title
         embed.add_field(
-            name="🎶 Canción actual",
-            value=f"**[{safe_title}](<{current.webpage_url}>)**",
+            name="🎶 Sonando ahora",
+            value=(
+                f"**[{safe_title}](<{current.webpage_url}>)** `[{format_duration(current.duration)}]`\n"
+                f"*Pedida por:* **{current.requester}**\n"
+                f"*Estado:* **{status_text}**"
+            ),
             inline=False
         )
-        embed.add_field(
-            name="⏱️ Duración",
-            value=format_duration(current.duration),
-            inline=True
-        )
-        embed.add_field(
-            name="👤 Pedida por",
-            value=current.requester,
-            inline=True
-        )
-    else:
-        embed.description = "No hay canciones en reproducción. Usa `/play` para añadir música."
 
     if queue:
-        next_song = queue[0]
-        next_title = next_song.title[:50] + "..." if len(next_song.title) > 50 else next_song.title
-        extra = f" *(+{len(queue)-1} más en cola)*" if len(queue) > 1 else ""
+        queue_text = []
+        for idx, s in enumerate(queue[:10], start=1):
+            s_title = s.title[:50] + "..." if len(s.title) > 50 else s.title
+            queue_text.append(
+                f"**#{idx}.** [{s_title}](<{s.webpage_url}>) `[{format_duration(s.duration)}]` *(por {s.requester})*"
+            )
+
+        if len(queue) > 10:
+            queue_text.append(f"\n*... y {len(queue) - 10} canción(es) más.*")
+
         embed.add_field(
-            name=f"📋 Siguiente en cola ({len(queue)} en total)",
-            value=f"**[{next_title}](<{next_song.webpage_url}>)** `[{format_duration(next_song.duration)}]`{extra}",
+            name=f"Próximas canciones ({len(queue)} en total)",
+            value="\n".join(queue_text),
             inline=False
         )
-    elif current:
+    else:
         embed.add_field(
-            name="📋 Siguiente en cola",
-            value="*La cola está vacía.*",
+            name="Próximas canciones",
+            value="*No hay más canciones en la cola.*",
             inline=False
         )
 
-    embed.set_footer(text="Usa los botones para controlar el reproductor")
     return embed
 
 
@@ -182,16 +183,17 @@ class MusicDashboardView(discord.ui.View):
         current = current_song.get(self.guild_id)
         queue = guild_queues.get(self.guild_id, [])
 
-        is_playing = vc.is_playing() if vc else False
         is_paused = vc.is_paused() if vc else False
+        is_playing = vc.is_playing() if vc else False
         is_connected = vc.is_connected() if vc else False
 
+        # Fila 0: Controles principales
         if is_paused:
             play_pause_btn = discord.ui.Button(
                 style=discord.ButtonStyle.success,
-                label="Reanudar",
+                label="Continuar",
                 emoji="▶️",
-                custom_id=f"dash_resume:{self.guild_id}",
+                custom_id=f"btn_resume_{self.guild_id}",
                 row=0
             )
             play_pause_btn.callback = self.resume_callback
@@ -201,7 +203,7 @@ class MusicDashboardView(discord.ui.View):
                 style=discord.ButtonStyle.secondary,
                 label="Pausar",
                 emoji="⏸️",
-                custom_id=f"dash_pause:{self.guild_id}",
+                custom_id=f"btn_pause_{self.guild_id}",
                 disabled=not (is_playing and current),
                 row=0
             )
@@ -210,9 +212,9 @@ class MusicDashboardView(discord.ui.View):
 
         skip_btn = discord.ui.Button(
             style=discord.ButtonStyle.primary,
-            label="Saltar",
-            emoji="⏭️",
-            custom_id=f"dash_skip:{self.guild_id}",
+            label="Saltar Actual",
+            emoji="⏩",
+            custom_id=f"btn_skip_{self.guild_id}",
             disabled=not (is_connected and (is_playing or is_paused or queue)),
             row=0
         )
@@ -223,33 +225,47 @@ class MusicDashboardView(discord.ui.View):
             style=discord.ButtonStyle.danger,
             label="Detener",
             emoji="⏹️",
-            custom_id=f"dash_stop:{self.guild_id}",
+            custom_id=f"btn_stop_{self.guild_id}",
             disabled=not is_connected,
             row=0
         )
         stop_btn.callback = self.stop_callback
         self.add_item(stop_btn)
 
-        queue_btn = discord.ui.Button(
-            style=discord.ButtonStyle.secondary,
-            label="Ver Cola",
-            emoji="📜",
-            custom_id=f"dash_queue:{self.guild_id}",
-            row=1
-        )
-        queue_btn.callback = self.queue_callback
-        self.add_item(queue_btn)
+        if queue:
+            clear_btn = discord.ui.Button(
+                style=discord.ButtonStyle.secondary,
+                label="Vaciar Cola",
+                emoji="🗑️",
+                custom_id=f"btn_clear_{self.guild_id}",
+                row=0
+            )
+            clear_btn.callback = self.clear_callback
+            self.add_item(clear_btn)
 
-        clear_btn = discord.ui.Button(
-            style=discord.ButtonStyle.secondary,
-            label="Vaciar Cola",
-            emoji="🗑️",
-            custom_id=f"dash_clear:{self.guild_id}",
-            disabled=not bool(queue),
-            row=1
-        )
-        clear_btn.callback = self.clear_callback
-        self.add_item(clear_btn)
+        # Fila 1: Botones para eliminar canciones individuales (🗑️ #1, 🗑️ #2...)
+        for idx in range(min(len(queue), 5)):
+            btn = discord.ui.Button(
+                style=discord.ButtonStyle.danger,
+                label=f"#{idx + 1}",
+                emoji="🗑️",
+                custom_id=f"btn_remove_{self.guild_id}_{idx}",
+                row=1
+            )
+            btn.callback = self.make_remove_callback(idx)
+            self.add_item(btn)
+
+        # Fila 2: Botones para poner como siguiente (⬆️ #2 a Siguiente...)
+        for idx in range(1, min(len(queue), 5)):
+            move_btn = discord.ui.Button(
+                style=discord.ButtonStyle.success,
+                label=f"#{idx + 1} a Siguiente",
+                emoji="⬆️",
+                custom_id=f"btn_move_{self.guild_id}_{idx}",
+                row=2
+            )
+            move_btn.callback = self.make_move_next_callback(idx)
+            self.add_item(move_btn)
 
     async def pause_callback(self, interaction: discord.Interaction):
         if not interaction.user.voice or not interaction.user.voice.channel:
@@ -261,8 +277,6 @@ class MusicDashboardView(discord.ui.View):
             vc.pause()
             await interaction.response.defer()
             await update_dashboard(self.guild_id)
-        elif vc and vc.is_paused():
-            await interaction.response.send_message("⚠️ La reproducción ya está pausada.", ephemeral=True)
         else:
             await interaction.response.send_message("❌ No hay audio reproduciéndose.", ephemeral=True)
 
@@ -276,8 +290,6 @@ class MusicDashboardView(discord.ui.View):
             vc.resume()
             await interaction.response.defer()
             await update_dashboard(self.guild_id)
-        elif vc and vc.is_playing():
-            await interaction.response.send_message("⚠️ La música ya se está reproduciendo.", ephemeral=True)
         else:
             await interaction.response.send_message("❌ No hay ninguna reproducción pausada.", ephemeral=True)
 
@@ -320,10 +332,40 @@ class MusicDashboardView(discord.ui.View):
         await interaction.response.send_message("⏹️ Reproducción detenida y cola vaciada.", ephemeral=True)
         await update_dashboard(self.guild_id)
 
-    async def queue_callback(self, interaction: discord.Interaction):
-        embed = create_queue_embed(interaction.guild, self.guild_id)
-        view = QueueView(self.guild_id)
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+    def make_remove_callback(self, index: int):
+        async def callback(interaction: discord.Interaction):
+            if not interaction.user.voice or not interaction.user.voice.channel:
+                await interaction.response.send_message("❌ Debes estar en un canal de voz.", ephemeral=True)
+                return
+
+            queue = guild_queues.get(self.guild_id, [])
+            if index >= len(queue):
+                await interaction.response.send_message("❌ Esta canción ya no está en la cola.", ephemeral=True)
+                return
+
+            removed = queue.pop(index)
+            logging.info(f"Canción eliminada en servidor {self.guild_id} (#{index + 1}): {removed.title} por {interaction.user}")
+            await interaction.response.defer()
+            await update_dashboard(self.guild_id)
+        return callback
+
+    def make_move_next_callback(self, index: int):
+        async def callback(interaction: discord.Interaction):
+            if not interaction.user.voice or not interaction.user.voice.channel:
+                await interaction.response.send_message("❌ Debes estar en un canal de voz.", ephemeral=True)
+                return
+
+            queue = guild_queues.get(self.guild_id, [])
+            if index >= len(queue):
+                await interaction.response.send_message("❌ Esta canción ya no está en la cola.", ephemeral=True)
+                return
+
+            moved_song = queue.pop(index)
+            queue.insert(0, moved_song)
+            logging.info(f"Canción movida a #1 en servidor {self.guild_id}: {moved_song.title} por {interaction.user}")
+            await interaction.response.defer()
+            await update_dashboard(self.guild_id)
+        return callback
 
     async def clear_callback(self, interaction: discord.Interaction):
         if not interaction.user.voice or not interaction.user.voice.channel:
@@ -334,44 +376,26 @@ class MusicDashboardView(discord.ui.View):
         if queue:
             count = len(queue)
             queue.clear()
-            await interaction.response.send_message(f"🗑️ Se han eliminado **{count}** canción(es) de la cola.", ephemeral=True)
+            await interaction.response.defer()
             await update_dashboard(self.guild_id)
         else:
             await interaction.response.send_message("📭 La cola ya está vacía.", ephemeral=True)
 
 
-async def update_dashboard(guild_id: int, channel: discord.abc.Messageable | None = None, repost: bool = False):
-    if channel:
-        dashboard_channels[guild_id] = channel
+async def update_dashboard(guild_id: int):
+    msg = dashboard_messages.get(guild_id)
+    if not msg:
+        return
 
-    target_channel = channel or dashboard_channels.get(guild_id)
     embed = create_dashboard_embed(guild_id)
     view = MusicDashboardView(guild_id)
 
-    msg = dashboard_messages.get(guild_id)
-
-    if repost and msg:
-        try:
-            await msg.delete()
-        except Exception:
-            pass
+    try:
+        await msg.edit(embed=embed, view=view)
+    except (discord.NotFound, discord.HTTPException):
         dashboard_messages.pop(guild_id, None)
-        msg = None
-
-    if msg:
-        try:
-            await msg.edit(embed=embed, view=view)
-            return
-        except (discord.NotFound, discord.HTTPException):
-            dashboard_messages.pop(guild_id, None)
-            msg = None
-
-    if not msg and target_channel:
-        try:
-            new_msg = await target_channel.send(embed=embed, view=view)
-            dashboard_messages[guild_id] = new_msg
-        except Exception as e:
-            logging.error(f"Error enviando dashboard en guild {guild_id}: {e}")
+    except Exception as e:
+        logging.warning(f"Error actualizando dashboard en guild {guild_id}: {e}")
 
 
 async def get_or_connect_voice(interaction: discord.Interaction) -> discord.VoiceClient | None:
@@ -432,7 +456,7 @@ async def disconnect_after_inactivity(voice_client: discord.VoiceClient, guild_i
             del inactivity_timers[guild_id]
 
 
-async def play_next(guild_id: int, channel: discord.abc.Messageable | None = None, is_initial: bool = False):
+async def play_next(guild_id: int, is_initial: bool = False):
     lock = get_guild_lock(guild_id)
     async with lock:
         guild = bot.get_guild(guild_id)
@@ -449,7 +473,7 @@ async def play_next(guild_id: int, channel: discord.abc.Messageable | None = Non
         queue = guild_queues.get(guild_id, [])
         if not queue:
             current_song.pop(guild_id, None)
-            await update_dashboard(guild_id, channel=channel)
+            await update_dashboard(guild_id)
             if guild_id not in inactivity_timers or inactivity_timers[guild_id].done():
                 inactivity_timers[guild_id] = bot.loop.create_task(
                     disconnect_after_inactivity(vc, guild_id)
@@ -466,7 +490,7 @@ async def play_next(guild_id: int, channel: discord.abc.Messageable | None = Non
         def after_play(error):
             if error:
                 logging.error(f'Error reproduciendo stream ({song.title}): {error}')
-            coro = play_next(guild_id, channel=channel, is_initial=False)
+            coro = play_next(guild_id, is_initial=False)
             asyncio.run_coroutine_threadsafe(coro, bot.loop)
 
         ffmpeg_log_file.write(f"\n--- Stream: {song.title} ---\n")
@@ -492,16 +516,11 @@ async def play_next(guild_id: int, channel: discord.abc.Messageable | None = Non
                 )
             )
             vc.play(source, after=after_play)
-            await update_dashboard(guild_id, channel=channel, repost=is_initial)
+            await update_dashboard(guild_id)
 
         except Exception as e:
             logging.error(f"Error al iniciar reproducción de {song.title}: {e}", exc_info=True)
-            if channel:
-                try:
-                    await channel.send(f"❌ Error al reproducir **{song.title}**. Saltando a la siguiente...")
-                except Exception:
-                    pass
-            bot.loop.create_task(play_next(guild_id, channel=channel, is_initial=False))
+            bot.loop.create_task(play_next(guild_id, is_initial=False))
 
 
 @bot.event
@@ -596,27 +615,67 @@ async def play_yt(interaction: discord.Interaction, url: str):
 
     is_playing = voice_client.is_playing() or voice_client.is_paused()
     guild_queues[guild_id].append(song)
-    dashboard_channels[guild_id] = interaction.channel
 
-    if is_playing:
-        pos = len(guild_queues[guild_id])
-        await interaction.followup.send(
-            f"➕ **Añadido a la cola (Posición #{pos}):** **[{song.title}](<{song.webpage_url}>)** `[{format_duration(song.duration)}]`"
-        )
-        await update_dashboard(guild_id, channel=interaction.channel, repost=True)
-    else:
-        await interaction.followup.send(
-            f"🎵 **Reproduciendo ahora:** **[{song.title}](<{song.webpage_url}>)** `[{format_duration(song.duration)}]`"
-        )
-        await play_next(guild_id, channel=interaction.channel, is_initial=True)
+    if not is_playing:
+        await play_next(guild_id, is_initial=True)
+
+    # Borrar mensaje de dashboard anterior para que el nuevo quede al final del chat
+    old_msg = dashboard_messages.pop(guild_id, None)
+    if old_msg:
+        try:
+            await old_msg.delete()
+        except Exception:
+            pass
+
+    embed = create_dashboard_embed(guild_id)
+    view = MusicDashboardView(guild_id)
+    msg = await interaction.followup.send(embed=embed, view=view)
+    dashboard_messages[guild_id] = msg
 
 
-@bot.tree.command(name="dashboard", description="Muestra o actualiza el panel de control de música en este canal")
+@bot.tree.command(name="queue", description="Muestra el panel de reproducción y la cola de canciones")
+@app_commands.guild_only()
+async def queue_list(interaction: discord.Interaction):
+    guild_id = interaction.guild_id
+    current = current_song.get(guild_id)
+    queue = guild_queues.get(guild_id, [])
+
+    if not current and not queue:
+        await interaction.response.send_message("📭 La cola de reproducción está vacía.", ephemeral=True)
+        return
+
+    await interaction.response.defer()
+
+    old_msg = dashboard_messages.pop(guild_id, None)
+    if old_msg:
+        try:
+            await old_msg.delete()
+        except Exception:
+            pass
+
+    embed = create_dashboard_embed(guild_id)
+    view = MusicDashboardView(guild_id)
+    msg = await interaction.followup.send(embed=embed, view=view)
+    dashboard_messages[guild_id] = msg
+
+
+@bot.tree.command(name="dashboard", description="Muestra el panel de control interactivo en este canal")
 @app_commands.guild_only()
 async def dashboard_command(interaction: discord.Interaction):
     guild_id = interaction.guild_id
-    await update_dashboard(guild_id, channel=interaction.channel, repost=True)
-    await interaction.response.send_message("✅ Panel de control fijado en este canal.", ephemeral=True)
+    await interaction.response.defer()
+
+    old_msg = dashboard_messages.pop(guild_id, None)
+    if old_msg:
+        try:
+            await old_msg.delete()
+        except Exception:
+            pass
+
+    embed = create_dashboard_embed(guild_id)
+    view = MusicDashboardView(guild_id)
+    msg = await interaction.followup.send(embed=embed, view=view)
+    dashboard_messages[guild_id] = msg
 
 
 @bot.tree.command(name="skip", description="Salta la canción actual y pasa a la siguiente en la cola")
@@ -634,216 +693,6 @@ async def skip_music(interaction: discord.Interaction):
 
     vc.stop()
     await interaction.response.send_message(f"⏭️ Se ha saltado: **{current_title}**")
-
-
-def create_queue_embed(guild: discord.Guild, guild_id: int) -> discord.Embed:
-    current = current_song.get(guild_id)
-    queue = guild_queues.get(guild_id, [])
-
-    if not current and not queue:
-        embed = discord.Embed(
-            title=f"📜 Cola de reproducción - {guild.name}",
-            description="📭 La cola de reproducción está vacía.",
-            color=discord.Color.blurple()
-        )
-        return embed
-
-    embed = discord.Embed(
-        title=f"📜 Cola de reproducción - {guild.name}",
-        color=discord.Color.blurple()
-    )
-
-    if current:
-        safe_title = current.title[:60] + "..." if len(current.title) > 60 else current.title
-        embed.add_field(
-            name="🎶 Sonando ahora",
-            value=f"**[{safe_title}](<{current.webpage_url}>)** `[{format_duration(current.duration)}]`\n*Pedida por:* **{current.requester}**",
-            inline=False
-        )
-
-    if queue:
-        queue_text = []
-        for idx, s in enumerate(queue[:10], start=1):
-            s_title = s.title[:50] + "..." if len(s.title) > 50 else s.title
-            queue_text.append(
-                f"**#{idx}.** [{s_title}](<{s.webpage_url}>) `[{format_duration(s.duration)}]` *(por {s.requester})*"
-            )
-
-        if len(queue) > 10:
-            queue_text.append(f"\n*... y {len(queue) - 10} canción(es) más.*")
-
-        embed.add_field(
-            name=f"Próximas canciones ({len(queue)} en total)",
-            value="\n".join(queue_text),
-            inline=False
-        )
-    else:
-        embed.add_field(
-            name="Próximas canciones",
-            value="*No hay más canciones en la cola.*",
-            inline=False
-        )
-
-    return embed
-
-
-class QueueView(discord.ui.View):
-    def __init__(self, guild_id: int):
-        super().__init__(timeout=180)
-        self.guild_id = guild_id
-        self.message: discord.Message | None = None
-        self.refresh_buttons()
-
-    def refresh_buttons(self):
-        self.clear_items()
-        queue = guild_queues.get(self.guild_id, [])
-        current = current_song.get(self.guild_id)
-
-        if current:
-            skip_btn = discord.ui.Button(
-                style=discord.ButtonStyle.primary,
-                label="⏭️ Saltar Actual",
-                custom_id="btn_skip_song",
-                row=0
-            )
-            skip_btn.callback = self.skip_callback
-            self.add_item(skip_btn)
-
-        if queue:
-            clear_btn = discord.ui.Button(
-                style=discord.ButtonStyle.secondary,
-                label="🗑️ Vaciar Cola",
-                custom_id="btn_clear_queue",
-                row=0
-            )
-            clear_btn.callback = self.clear_callback
-            self.add_item(clear_btn)
-
-        for idx in range(min(len(queue), 5)):
-            btn = discord.ui.Button(
-                style=discord.ButtonStyle.danger,
-                label=f"🗑️ #{idx + 1}",
-                custom_id=f"btn_remove_{idx}",
-                row=1
-            )
-            btn.callback = self.make_remove_callback(idx)
-            self.add_item(btn)
-
-        for idx in range(1, min(len(queue), 5)):
-            move_btn = discord.ui.Button(
-                style=discord.ButtonStyle.success,
-                label=f"⬆️ #{idx + 1} a Siguiente",
-                custom_id=f"btn_move_next_{idx}",
-                row=2
-            )
-            move_btn.callback = self.make_move_next_callback(idx)
-            self.add_item(move_btn)
-
-    async def skip_callback(self, interaction: discord.Interaction):
-        vc = interaction.guild.voice_client
-        if not vc or not (vc.is_playing() or vc.is_paused()):
-            await interaction.response.send_message("❌ No hay ninguna canción reproduciéndose.", ephemeral=True)
-            return
-
-        current = current_song.get(self.guild_id)
-        current_title = current.title if current else "canción actual"
-
-        vc.stop()
-        await asyncio.sleep(0.3)
-
-        embed = create_queue_embed(interaction.guild, self.guild_id)
-        self.refresh_buttons()
-
-        active_view = self if (current_song.get(self.guild_id) or guild_queues.get(self.guild_id)) else None
-        await interaction.response.edit_message(embed=embed, view=active_view)
-        await interaction.followup.send(f"⏭️ Se ha saltado: **{current_title}**", ephemeral=True)
-        await update_dashboard(self.guild_id)
-
-    def make_remove_callback(self, index: int):
-        async def callback(interaction: discord.Interaction):
-            queue = guild_queues.get(self.guild_id, [])
-            if index >= len(queue):
-                await interaction.response.send_message("❌ Esta canción ya no está en la cola.", ephemeral=True)
-                return
-
-            removed = queue.pop(index)
-            logging.info(f"Canción eliminada vía botón en servidor {self.guild_id} (#{index + 1}): {removed.title} por {interaction.user}")
-
-            embed = create_queue_embed(interaction.guild, self.guild_id)
-            self.refresh_buttons()
-
-            active_view = self if (current_song.get(self.guild_id) or guild_queues.get(self.guild_id)) else None
-            await interaction.response.edit_message(embed=embed, view=active_view)
-            await interaction.followup.send(
-                f"🗑️ Se ha eliminado de la cola (**#{index + 1}**): **[{removed.title}](<{removed.webpage_url}>)**",
-                ephemeral=True
-            )
-            await update_dashboard(self.guild_id)
-        return callback
-
-    def make_move_next_callback(self, index: int):
-        async def callback(interaction: discord.Interaction):
-            queue = guild_queues.get(self.guild_id, [])
-            if index >= len(queue):
-                await interaction.response.send_message("❌ Esta canción ya no está en la cola.", ephemeral=True)
-                return
-
-            moved_song = queue.pop(index)
-            queue.insert(0, moved_song)
-            logging.info(f"Canción movida a posición #1 vía botón en servidor {self.guild_id}: {moved_song.title} por {interaction.user}")
-
-            embed = create_queue_embed(interaction.guild, self.guild_id)
-            self.refresh_buttons()
-
-            await interaction.response.edit_message(embed=embed, view=self)
-            await interaction.followup.send(
-                f"⬆️ **[{moved_song.title}](<{moved_song.webpage_url}>)** ahora es la **#1 (Siguiente en sonar)**.",
-                ephemeral=True
-            )
-            await update_dashboard(self.guild_id)
-        return callback
-
-    async def clear_callback(self, interaction: discord.Interaction):
-        queue = guild_queues.get(self.guild_id, [])
-        if queue:
-            count = len(queue)
-            queue.clear()
-            embed = create_queue_embed(interaction.guild, self.guild_id)
-            self.refresh_buttons()
-
-            active_view = self if current_song.get(self.guild_id) else None
-            await interaction.response.edit_message(embed=embed, view=active_view)
-            await interaction.followup.send(f"🗑️ Se han eliminado **{count}** canción(es) de la cola.", ephemeral=True)
-            await update_dashboard(self.guild_id)
-        else:
-            await interaction.response.send_message("📭 La cola ya está vacía.", ephemeral=True)
-
-    async def on_timeout(self):
-        for item in self.children:
-            item.disabled = True
-        if self.message:
-            try:
-                await self.message.edit(view=self)
-            except Exception:
-                pass
-
-
-@bot.tree.command(name="queue", description="Muestra la lista de canciones en la cola con botones interactivos")
-@app_commands.guild_only()
-async def queue_list(interaction: discord.Interaction):
-    guild_id = interaction.guild_id
-    current = current_song.get(guild_id)
-    queue = guild_queues.get(guild_id, [])
-
-    if not current and not queue:
-        await interaction.response.send_message("📭 La cola de reproducción está vacía.", ephemeral=True)
-        return
-
-    embed = create_queue_embed(interaction.guild, guild_id)
-    view = QueueView(guild_id)
-
-    await interaction.response.send_message(embed=embed, view=view)
-    view.message = await interaction.original_response()
 
 
 @bot.tree.command(name="pause", description="Pausa la reproducción actual")
@@ -887,13 +736,13 @@ async def remove_song(interaction: discord.Interaction, posicion: int):
 
     if posicion < 1 or posicion > len(queue):
         await interaction.response.send_message(
-            f"❌ Posición inválida. Por favor, introduce un número entre **1** y **{len(queue)}** (revisa la lista con `/queue`).",
+            f"❌ Posición inválida. Introduce un número entre **1** y **{len(queue)}**.",
             ephemeral=True
         )
         return
 
     removed = queue.pop(posicion - 1)
-    logging.info(f"Canción eliminada de la cola en servidor {guild_id} (pos #{posicion}): {removed.title} por {interaction.user}")
+    logging.info(f"Canción eliminada en servidor {guild_id} (pos #{posicion}): {removed.title} por {interaction.user}")
 
     await interaction.response.send_message(
         f"🗑️ Se ha eliminado de la cola (**#{posicion}**): **[{removed.title}](<{removed.webpage_url}>)** `[{format_duration(removed.duration)}]`"
